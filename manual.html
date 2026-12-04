@@ -65,13 +65,14 @@
       z-index: 1;
       width: min(1080px, calc(100% - 36px));
       margin: 0 auto;
-      padding: 54px 0 48px;
+      padding: calc(90px + env(safe-area-inset-top, 0px)) 0 48px;
     }
 
     .hero-actions {
-      display: flex;
-      justify-content: flex-end;
-      margin-bottom: 24px;
+      position: fixed;
+      top: calc(12px + env(safe-area-inset-top, 0px));
+      right: calc(18px + env(safe-area-inset-right, 0px));
+      z-index: 1000;
     }
 
     .back-to-app {
@@ -83,14 +84,15 @@
       padding: 9px 16px;
       border: 1px solid rgba(255,255,255,.42);
       border-radius: 10px;
-      background: rgba(255,255,255,.14);
+      background: var(--navy);
+      box-shadow: 0 4px 14px rgba(23,34,59,.25);
       color: #fff;
       font-weight: 750;
       text-decoration: none;
       backdrop-filter: blur(8px);
     }
 
-    .back-to-app:hover { background: rgba(255,255,255,.22); }
+    .back-to-app:hover { background: var(--navy-soft); }
 
     .back-arrow {
       font-size: 1.2em;
@@ -403,8 +405,7 @@
     .footer p { margin-bottom: 14px; color: #d6e0ef; }
 
     @media (max-width: 760px) {
-      .hero-inner { padding: 36px 0 34px; }
-      .hero-actions { margin-bottom: 18px; }
+      .hero-inner { padding: calc(82px + env(safe-area-inset-top, 0px)) 0 34px; }
       .brand { align-items: flex-start; }
       .brand-icon { width: 72px; height: 72px; border-radius: 18px; }
       .hero-copy { font-size: .92rem; }
@@ -427,14 +428,14 @@
 </head>
 
 <body>
-  <header class="hero">
-    <div class="hero-inner">
-      <div class="hero-actions">
+<div class="hero-actions">
         <a class="back-to-app" href="index.html">
           <span class="back-arrow" aria-hidden="true">←</span>
           アプリに戻る
         </a>
       </div>
+  <header class="hero">
+    <div class="hero-inner">
       <div class="brand">
         <img class="brand-icon" src="manual-assets/app-icon.jpg" alt="コード照合アプリのアイコン">
         <div>
@@ -494,7 +495,7 @@
               バーコードの左右端を切らず、下の数字まで写します。
             </div>
           </div>
-          <div class="tip"><strong>撮影のコツ：</strong>QRコードができるだけ大きく映るように、縦画面で品番とバーコードがギリギリ入るくらいで撮影します。</div>
+          <div class="tip"><strong>撮影のコツ：</strong>箱に対してカメラをなるべく正面に向け、反射・影・手ぶれを避けてください。</div>
         </div>
       </div>
     </section>
