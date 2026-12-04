@@ -385,7 +385,7 @@
     </section>
 
     <button id="btn-reset" class="secondary" type="button" hidden>別の写真を選択</button>
-    <p class="note" style="text-align:center">更新版：2026-11-26 r15</p>
+    <p class="note" style="text-align:center">更新版：2026-12-04 r16</p>
   </main>
 
   <script>
@@ -468,7 +468,7 @@
         if (!enabled) return null;
         try {
           const event = { id: crypto.randomUUID(), startedAt: new Date().toISOString(),
-            revision: 0, outcome: "STARTED", lot: "", appVersion: "2026-11-26 r15" };
+            revision: 0, outcome: "STARTED", lot: "", appVersion: "2026-12-04 r16" };
           put(event); void flush(); return event;
         } catch { return null; }
       }
@@ -774,7 +774,7 @@
           (Number(c) ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> Number(c) / 4).toString(16));
       const report = {
         schemaVersion: 1, id: uuid, capturedAt: new Date().toISOString(), outcome: "NG",
-        appVersion: "2026-11-26 r15", reasons, expected, actual,
+        appVersion: "2026-12-04 r16", reasons, expected, actual,
         qrText: qrData?.text || "", itfText: barcodeData?.text || "",
         message: document.getElementById("status").textContent,
         originalFile: { name: file.name, type: file.type, size: file.size, lastModified: file.lastModified },
@@ -1318,6 +1318,76 @@
       } finally {for(const c of candidates)c.width=c.height=1;}
     }
 
+    // 段ボール地の黒文字。固定の明るさではなく画像の分布から白黒を分ける。
+    async function recognizeDarkPrintedPart(worker, region) {
+      const startedAt = performance.now();
+      const binary = document.createElement("canvas");
+      const reduced = upscaleCanvas(region, Math.min(1, 1600 / region.width), true);
+      const input = canvasImageData(reduced);
+      reduced.width = reduced.height = 1;
+      binary.width = input.width;
+      binary.height = input.height;
+      binary.getContext("2d").putImageData(localDarkTextBinary(input), 0, 0);
+      try {
+        // 枠線・説明文を除き、同じ行の8文字だけをOCRへ渡す。
+        // QR側の品番は渡さず、異なるサイズで2回一致した認識結果を採用する。
+        for (const line of findPrintedPartLines(binary, 8, 0.95)) {
+          const votes = new Map();
+          try {
+            for (const height of [80, 100, 70]) {
+              const scaled = resizeOcrCanvas(line.isolated, ocrScaleForLine(line.isolated, height), true);
+              const padded = padCanvas(scaled, 0.18, 255);
+              let text;
+              try {
+                text = await recognizeAlphaNumeric(worker, padded, "7", "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789");
+              } finally {
+                scaled.width = scaled.height = padded.width = padded.height = 1;
+              }
+              const value = text.trim();
+              if (!/^[A-Z][0-9]{7}$/.test(value)) continue;
+              votes.set(value, (votes.get(value) || 0) + 1);
+              if (votes.get(value) >= 2) return value;
+            }
+          } finally {
+            line.width = line.height = line.isolated.width = line.isolated.height = 1;
+          }
+        }
+        return "";
+      } finally {
+        binary.width = binary.height = 1;
+        profileRecord("段ボール地の品番抽出・認識", startedAt);
+      }
+    }
+
+    function localDarkTextBinary(input) {
+      const { width, height, data } = input;
+      const stride = width + 1;
+      const integral = new Float64Array(stride * (height + 1));
+      const gray = new Uint8Array(width * height);
+      for (let y = 0; y < height; y++) {
+        let row = 0;
+        for (let x = 0; x < width; x++) {
+          const p = y * width + x, i = p * 4;
+          gray[p] = Math.round(.299 * data[i] + .587 * data[i + 1] + .114 * data[i + 2]);
+          row += gray[p];
+          integral[(y + 1) * stride + x + 1] = integral[y * stride + x + 1] + row;
+        }
+      }
+      const output = new ImageData(width, height);
+      const radius = Math.max(15, Math.round(width * .035));
+      for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+        const x0 = Math.max(0, x - radius), x1 = Math.min(width, x + radius + 1);
+        const y0 = Math.max(0, y - radius), y1 = Math.min(height, y + radius + 1);
+        const mean = (integral[y1 * stride + x1] - integral[y0 * stride + x1]
+          - integral[y1 * stride + x0] + integral[y0 * stride + x0]) / ((x1 - x0) * (y1 - y0));
+        const p = y * width + x, i = p * 4;
+        const value = gray[p] < mean * .82 ? 0 : 255;
+        output.data[i] = output.data[i + 1] = output.data[i + 2] = value;
+        output.data[i + 3] = 255;
+      }
+      return output;
+    }
+
     async function readOcrValues(canvas, qrResult) {
       const qr = parseQRCode(qrResult.text);
       const workerStartedAt = performance.now();
@@ -1343,7 +1413,8 @@
 
       // 黒い品番ラベルを検出・水平補正して先に読む。読めない場合は従来の広域OCRへ進む。
       // ここでQRの品番と一致すれば、黒背景用の複数回OCRは実行しない。
-      const deskewedPartNo = await recognizeDeskewedPart(worker, partRegion);
+      const deskewedPartNo = await recognizeDeskewedPart(worker, partRegion) ||
+        await recognizeDarkPrintedPart(worker, partRegion);
       let partNo = deskewedPartNo || await recognizeCodeWithFallback(
         worker,
         [upscaleCanvas(partRegion, 1.15)],
