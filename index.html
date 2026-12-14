@@ -385,7 +385,7 @@
     </section>
 
     <button id="btn-reset" class="secondary" type="button" hidden>別の写真を選択</button>
-    <p class="note" style="text-align:center">更新版：2026-12-07 r17</p>
+    <p class="note" style="text-align:center">更新版：2026-12-14 r18</p>
   </main>
 
   <script>
@@ -468,7 +468,7 @@
         if (!enabled) return null;
         try {
           const event = { id: crypto.randomUUID(), startedAt: new Date().toISOString(),
-            revision: 0, outcome: "STARTED", lot: "", appVersion: "2026-12-07 r17" };
+            revision: 0, outcome: "STARTED", lot: "", appVersion: "2026-12-14 r18" };
           put(event); void flush(); return event;
         } catch { return null; }
       }
@@ -774,7 +774,7 @@
           (Number(c) ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> Number(c) / 4).toString(16));
       const report = {
         schemaVersion: 1, id: uuid, capturedAt: new Date().toISOString(), outcome: "NG",
-        appVersion: "2026-12-07 r17", reasons, expected, actual,
+        appVersion: "2026-12-14 r18", reasons, expected, actual,
         qrText: qrData?.text || "", itfText: barcodeData?.text || "",
         message: document.getElementById("status").textContent,
         originalFile: { name: file.name, type: file.type, size: file.size, lastModified: file.lastModified },
@@ -1326,6 +1326,26 @@
     }
 
     // 段ボール地の黒文字。固定の明るさではなく画像の分布から白黒を分ける。
+    // Require a hollow body, an inward diagonal and a separate lower-right tip.
+    function hasPrintedQTail(line, index) {
+      const {x,y,w,h} = line.glyphBoxes[index];
+      if (w < 22 || h < 32) return false;
+      const data = line.isolated.getContext("2d").getImageData(x,y,w,h).data;
+      function density(l,t,r,b) {
+        let count = 0, area = 0;
+        for (let j = Math.floor(t*h); j < b*h; j++)
+          for (let i = Math.floor(l*w); i < r*w; i++) {
+            area++;
+            if (data[4*(j*w+i)] < 128) count++;
+          }
+        return count / area;
+      }
+      return density(.38,.3,.62,.58) < .06 &&
+        density(.55,.65,.70,.76) > .22 && density(.72,.79,.88,.9) > .34 &&
+        density(.80,.95,.98,1) > .15 && density(.12,.95,.60,1) < .46 &&
+        density(0,.35,.2,.63) > .45 && density(.8,.35,1,.63) > .24;
+    }
+
     async function recognizeDarkPrintedPart(worker, region) {
       const startedAt = performance.now();
       const binary = document.createElement("canvas");
@@ -1350,7 +1370,8 @@
               } finally {
                 scaled.width = scaled.height = padded.width = padded.height = 1;
               }
-              const value = text.trim();
+              let value = text.trim();
+              if (value.startsWith("O") && hasPrintedQTail(line, 0)) value = "Q" + value.slice(1);
               if (!/^[A-Z][0-9]{7}$/.test(value)) continue;
               votes.set(value, (votes.get(value) || 0) + 1);
               if (votes.get(value) >= 2) return value;
@@ -1699,6 +1720,7 @@
           lotCombined,
           lotBinary
         ];
+        let isolatedLot = "";
         let lotRetry = await recognizeCodeWithFallback(
           worker,
           lotVariants,
@@ -1719,12 +1741,12 @@
           if (lotWordRetry === qr.mfgLot || !lotRetry) lotRetry = lotWordRetry;
         }
         if (lotRetry !== qr.mfgLot) {
-          const isolatedLot = await recognizeIsolatedLot(worker, roughLotRegion, qr.mfgLot);
+          isolatedLot = await recognizeIsolatedLot(worker, roughLotRegion, qr.mfgLot);
           if (isolatedLot === qr.mfgLot || !lotRetry) lotRetry = isolatedLot;
         }
         if (lotRetry === qr.mfgLot || !mfgLot) mfgLot = lotRetry;
         if (mfgLot !== qr.mfgLot) {
-          const wideLot = await recognizeNarrowLot(worker, roughLotRegion);
+          const wideLot = await recognizeNarrowLot(worker, roughLotRegion, [mfgLot, lotRetry, isolatedLot]);
           if (wideLot) mfgLot = wideLot;
         }
         profileRecord("OCR：製造ロット再試行", lotStartedAt);
@@ -1837,22 +1859,32 @@
       };
     }
 
-    async function recognizeNarrowLot(worker, region) {
+    async function recognizeNarrowLot(worker, region, prior = []) {
+      const tailVotes = new Map();
       for (const binary of [
+        prepareDirectLightTextBinaryForOcr(region, 1, -22, true),
         prepareDirectLightTextBinaryForOcr(region, 1, 16, true),
         prepareBinaryForOcr(region, true, 1, true)
       ]) {
         // 細い6文字を独立した画素群として抽出し、周囲の文字・汚れを除く。
         for (const line of findPrintedPartLines(binary, 6, 0.95, 1.5)) {
           const votes = new Map();
-          for (const height of [80, 135, 100]) {
+          const qTail = hasPrintedQTail(line, 1);
+          for (const height of (qTail ? [80, 135, 100, 90, 110, 120, 70] : [80, 135, 100])) {
             const scaled = resizeOcrCanvas(line.isolated, ocrScaleForLine(line.isolated, height), true);
             const wide = document.createElement("canvas");
             wide.width = scaled.width * 2;
             wide.height = scaled.height;
             wide.getContext("2d").drawImage(scaled, 0, 0, wide.width, wide.height);
             const raw = await recognizeAlphaNumeric(worker, padCanvas(wide, 0.18, 255), "7", "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789");
-            const value = raw.trim();
+            let value = raw.trim();
+            if (/^B[AOQ][0-9][1-9XYZ][0-9]{2}$/.test(value) && qTail) {
+              value = "BQ" + value.slice(2);
+              const corroborated = prior.some(v => /^B[AOQ]/.test(v) && v.slice(2) === value.slice(2));
+              const count = (tailVotes.get(value) || 0) + 1;
+              tailVotes.set(value, count);
+              if (corroborated || count >= 2) return value;
+            }
             // QRの期待値・文字置換を使わず、異なる高さで同じ6文字が2回読めた場合のみ採用。
             if (!/^[A-Z]{2}[0-9][1-9XYZ][0-9]{2}$/.test(value)) continue;
             votes.set(value, (votes.get(value) || 0) + 1);
@@ -2573,6 +2605,9 @@
         const original = cropCanvasRect(canvas, left, top, line.width, line.height);
         original.sourceRect = { left, top, width: line.width, height: line.height };
         original.isolated = line;
+        original.glyphBoxes = group.glyphs.map(g => ({
+          x: g.left - left, y: g.top - top, w: g.right - g.left + 1, h: g.h
+        }));
         return original;
       });
     }
