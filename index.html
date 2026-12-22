@@ -385,7 +385,7 @@
     </section>
 
     <button id="btn-reset" class="secondary" type="button" hidden>別の写真を選択</button>
-    <p class="note" style="text-align:center">更新版：2026-12-21 r21</p>
+    <p class="note" style="text-align:center">更新版：2026-12-22 r22</p>
   </main>
 
   <script>
@@ -468,7 +468,7 @@
         if (!enabled) return null;
         try {
           const event = { id: crypto.randomUUID(), startedAt: new Date().toISOString(),
-            revision: 0, outcome: "STARTED", lot: "", appVersion: "2026-12-21 r21" };
+            revision: 0, outcome: "STARTED", lot: "", appVersion: "2026-12-22 r22" };
           put(event); void flush(); return event;
         } catch { return null; }
       }
@@ -774,7 +774,7 @@
           (Number(c) ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> Number(c) / 4).toString(16));
       const report = {
         schemaVersion: 1, id: uuid, capturedAt: new Date().toISOString(), outcome: "NG",
-        appVersion: "2026-12-21 r21", reasons, expected, actual,
+        appVersion: "2026-12-22 r22", reasons, expected, actual,
         qrText: qrData?.text || "", itfText: barcodeData?.text || "",
         message: document.getElementById("status").textContent,
         originalFile: { name: file.name, type: file.type, size: file.size, lastModified: file.lastModified },
@@ -1817,18 +1817,18 @@
 
       // 製造ロットは前版で読めていた広い上段範囲から先に確定する。
       // ナンバリングは、その実測した下端より下だけを検索する。
-      if (mfgLot === qr.mfgLot && numbering === qr.numbering) return {partNo, mfgLot, numbering};
+      if (mfgLot[3] !== "7" && mfgLot === qr.mfgLot && numbering === qr.numbering) return {partNo, mfgLot, numbering};
       const roughLotTop = Math.floor(labelCanvas.height * 0.04);
       const roughLotRegion = cropCanvasFraction(labelCanvas, 0.02, 0.04, 0.96, 0.54);
       // Prioritize the isolated six characters before expensive whole-line variants.
-      const lotLines = mfgLot !== qr.mfgLot ? isolateLotLines(roughLotRegion) : [];
-      const earlyLines = lotLines.filter(line => line.isolated.width < line.isolated.height * 3.25 &&
+      const lotLines = mfgLot !== qr.mfgLot || mfgLot[3] === "7" ? isolateLotLines(roughLotRegion) : [];
+      const earlyLines = mfgLot === qr.mfgLot ? [] : lotLines.filter(line => line.isolated.width < line.isolated.height * 3.25 &&
         !hasPrintedQTail(line, 1));
       if (earlyLines.length) {
         const early = await recognizeNarrowLot(worker, earlyLines, [mfgLot]);
         if (early) mfgLot = early;
       }
-      if (mfgLot === qr.mfgLot && numbering === qr.numbering) return {partNo, mfgLot, numbering};
+      if (mfgLot === qr.mfgLot && numbering === qr.numbering) return {partNo, mfgLot: verifyMonth(mfgLot, lotLines), numbering};
       const detectedLotRegion = cropLightTextBounds(roughLotRegion);
       const lotRegion = detectedLotRegion || roughLotRegion;
       const detectedLotBottom = detectedLotRegion?.sourceRect
@@ -2014,7 +2014,7 @@
 
       return {
         partNo,
-        mfgLot,
+        mfgLot: verifyMonth(mfgLot, lotLines),
         numbering
       };
     }
@@ -2024,10 +2024,49 @@
       for (const offset of [-22, 16, null]) {
         const binary = offset === null ? prepareBinaryForOcr(region, true, 1, true)
           : prepareDirectLightTextBinaryForOcr(region, 1, offset, true);
-        lines.push(...findPrintedPartLines(binary, 6, 0.95, 1.5));
+        for (const line of findPrintedPartLines(binary, 6, 0.95, 1.5)) {
+          line.threshold = offset;
+          lines.push(line);
+        }
         binary.width = binary.height = 1;
       }
       return lines;
+    }
+
+    // Detect a Z by its two long bars and a diagonal crossing the middle.
+    function hasMonthZ(line) {
+      const {x,y,w,h} = line.glyphBoxes[3];
+      if (w < 14 || h < 24) return false;
+      const pixels = line.isolated.getContext("2d").getImageData(x,y,w,h).data;
+      function bar(start, end) {
+        for (let j=start; j<end; j++) {
+          let ink=0;
+          for(let i=0;i<w;i++) if(pixels[(j*w+i)*4]<128) ink++;
+          if(ink >= w*.69) return true;
+        }
+        return false;
+      }
+      if (!bar(0,Math.ceil(.16*h)) || !bar(Math.floor(.84*h),h)) return false;
+      let good=0, rows=0;
+      for(let j=Math.floor(.2*h);j<.8*h;j++) {
+        let sum=0, n=0;
+        for(let i=0;i<w;i++) if(pixels[4*(j*w+i)]<128) {sum+=i;n++;}
+        rows++;
+        if(n && n<w*.48 && Math.abs(sum/n/w - (1-j/h))<.2) good++;
+      }
+      return good >= .8*rows;
+    }
+
+    // Check even a matching July candidate against two independently binarized lines.
+    function verifyMonth(value, lines) {
+      if (value[3] !== "7") return value;
+      const votes = new Set(lines.filter(hasMonthZ).map(line => line.threshold));
+      return votes.size >= 2 ? value.slice(0,3) + "Z" + value.slice(4) : value;
+    }
+
+    function readLotMonth(value, line) {
+      return /^[A-Z]{2}[0-9]7[0-9]{2}$/.test(value) && hasMonthZ(line)
+        ? value.slice(0,3) + "Z" + value.slice(4) : value;
     }
 
     async function recognizeNarrowLot(worker, lines, prior) {
@@ -2042,7 +2081,7 @@
           wide.height = scaled.height;
           wide.getContext("2d").drawImage(scaled, 0, 0, wide.width, wide.height);
           const raw = await recognizeAlphaNumeric(worker, padCanvas(wide, 0.18, 255), "7", "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789");
-          let value = raw.trim();
+          let value = readLotMonth(raw.trim(), line);
           if (/^B[AOQ][0-9][1-9XYZ][0-9]{2}$/.test(value) && qTail) {
             value = "BQ" + value.slice(2);
             const corroborated = prior.some(v => /^B[AOQ]/.test(v) && v.slice(2) === value.slice(2));
@@ -2099,13 +2138,13 @@
         for (const line of findPrintedPartLines(binary, 6, 0.95)) {
           const scaled = resizeOcrCanvas(line.isolated, ocrScaleForLine(line.isolated, 135), true);
           const padded = padCanvas(scaled, 0.18, 255);
-          const candidate = await recognizeCodeWithFallback(worker, [padded], "7", "lot",
-            expectedValue, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789");
+          const candidate = readLotMonth(await recognizeCodeWithFallback(worker, [padded], "7", "lot",
+            expectedValue, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"), line);
           if (candidate === expectedValue) return candidate;
           if (!fallback && candidate) fallback = candidate;
           padded.getContext("2d").putImageData(expandDarkPixelsSquare(canvasImageData(padded), 1), 0, 0);
-          const thickCandidate = await recognizeCodeWithFallback(worker, [padded], "7", "lot",
-            expectedValue, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789");
+          const thickCandidate = readLotMonth(await recognizeCodeWithFallback(worker, [padded], "7", "lot",
+            expectedValue, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"), line);
           if (thickCandidate === expectedValue) return thickCandidate;
           if (!fallback && thickCandidate) fallback = thickCandidate;
         }
@@ -2720,8 +2759,24 @@
       glyphs.sort((a, b) => a.left - b.left);
       const groups = [];
       for (const seed of glyphs) {
+        // Infer the baseline from nearby characters instead of assuming a horizontal row.
+        let slope = 0;
+        if (maxOverlapRatio > 0) {
+          const slopes = [];
+          for (const g of glyphs) {
+            const dx = (g.left + g.right - seed.left - seed.right) / 2;
+            if (Math.abs(dx) < seed.h || Math.abs(dx) > seed.h * 6 ||
+                g.h < seed.h * .78 || g.h > seed.h * 1.28) continue;
+            const m = (g.center - seed.center) / dx;
+            if (Math.abs(m) <= .24) slopes.push(m);
+          }
+          if (slopes.length >= 3) {
+            slopes.sort((a,b) => a-b);
+            slope = slopes[Math.floor(slopes.length / 2)];
+          }
+        }
         const row = glyphs.filter(g => g.h >= seed.h * 0.72 && g.h <= seed.h * 1.38 &&
-          Math.abs(g.center - seed.center) <= seed.h * 0.22);
+          Math.abs(g.center - seed.center - slope * (g.left + g.right - seed.left - seed.right) / 2) <= seed.h * 0.22);
         let run = [];
         const finish = () => {
           if (run.length !== expectedCount) return;
