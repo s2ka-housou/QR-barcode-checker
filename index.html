@@ -385,7 +385,7 @@
     </section>
 
     <button id="btn-reset" class="secondary" type="button" hidden>別の写真を選択</button>
-    <p class="note" style="text-align:center">更新版：2026-12-22 r22</p>
+    <p class="note" style="text-align:center">更新版：2026-12-23 r23</p>
   </main>
 
   <script>
@@ -468,7 +468,7 @@
         if (!enabled) return null;
         try {
           const event = { id: crypto.randomUUID(), startedAt: new Date().toISOString(),
-            revision: 0, outcome: "STARTED", lot: "", appVersion: "2026-12-22 r22" };
+            revision: 0, outcome: "STARTED", lot: "", appVersion: "2026-12-23 r23" };
           put(event); void flush(); return event;
         } catch { return null; }
       }
@@ -774,7 +774,7 @@
           (Number(c) ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> Number(c) / 4).toString(16));
       const report = {
         schemaVersion: 1, id: uuid, capturedAt: new Date().toISOString(), outcome: "NG",
-        appVersion: "2026-12-22 r22", reasons, expected, actual,
+        appVersion: "2026-12-23 r23", reasons, expected, actual,
         qrText: qrData?.text || "", itfText: barcodeData?.text || "",
         message: document.getElementById("status").textContent,
         originalFile: { name: file.name, type: file.type, size: file.size, lastModified: file.lastModified },
@@ -1817,18 +1817,20 @@
 
       // 製造ロットは前版で読めていた広い上段範囲から先に確定する。
       // ナンバリングは、その実測した下端より下だけを検索する。
-      if (mfgLot[3] !== "7" && mfgLot === qr.mfgLot && numbering === qr.numbering) return {partNo, mfgLot, numbering};
+      const checkDay = /5$/.test(mfgLot);
+      if (!checkDay && mfgLot[3] !== "7" && mfgLot === qr.mfgLot && numbering === qr.numbering) return {partNo, mfgLot, numbering};
       const roughLotTop = Math.floor(labelCanvas.height * 0.04);
       const roughLotRegion = cropCanvasFraction(labelCanvas, 0.02, 0.04, 0.96, 0.54);
       // Prioritize the isolated six characters before expensive whole-line variants.
-      const lotLines = mfgLot !== qr.mfgLot || mfgLot[3] === "7" ? isolateLotLines(roughLotRegion) : [];
+      const lotLines = checkDay || mfgLot !== qr.mfgLot || mfgLot[3] === "7" ? isolateLotLines(roughLotRegion) : [];
+      mfgLot = verifyDay(mfgLot, lotLines);
       const earlyLines = mfgLot === qr.mfgLot ? [] : lotLines.filter(line => line.isolated.width < line.isolated.height * 3.25 &&
         !hasPrintedQTail(line, 1));
       if (earlyLines.length) {
         const early = await recognizeNarrowLot(worker, earlyLines, [mfgLot]);
         if (early) mfgLot = early;
       }
-      if (mfgLot === qr.mfgLot && numbering === qr.numbering) return {partNo, mfgLot: verifyMonth(mfgLot, lotLines), numbering};
+      if (mfgLot === qr.mfgLot && numbering === qr.numbering) return {partNo, mfgLot: verifyMonth(verifyDay(mfgLot, lotLines), lotLines), numbering};
       const detectedLotRegion = cropLightTextBounds(roughLotRegion);
       const lotRegion = detectedLotRegion || roughLotRegion;
       const detectedLotBottom = detectedLotRegion?.sourceRect
@@ -2014,7 +2016,7 @@
 
       return {
         partNo,
-        mfgLot: verifyMonth(mfgLot, lotLines),
+        mfgLot: verifyMonth(verifyDay(mfgLot, lotLines), lotLines),
         numbering
       };
     }
@@ -2031,6 +2033,38 @@
         binary.width = binary.height = 1;
       }
       return lines;
+    }
+
+    // The printed 3 has a descending diagonal below its top bar.
+    // A 5 has a left stem here. Require the lower bowl as well.
+    function hasDayThree(line) {
+      const {x,y,w,h} = line.glyphBoxes[5];
+      if (w < 14 || h < 24 || w/h < .28 || w/h > .75) return false;
+      const pixels = line.isolated.getContext("2d").getImageData(x,y,w,h).data;
+      let top=0, diagonal=0, rows=0, bowl=0;
+      for (let j=0; j<h; j++) {
+        const t=j/h;
+        let n=0, sum=0, left=false, right=false;
+        for (let i=0; i<w; i++) {
+          if (pixels[4*(j*w+i)] >= 128) continue;
+          n++; sum+=i;
+          if (i < .27*w) left=true;
+          if (i > .72*w) right=true;
+        }
+        if (t < .14) top=Math.max(top,n/w);
+        if (t >= .10 && t < .36) {
+          rows++;
+          if (!left && n && n < .42*w && Math.abs(sum/n/w-(1-1.25*t)) < .20) diagonal++;
+        }
+        if (t >= .65 && t < .91 && left && right) bowl++;
+      }
+      return top >= .65 && diagonal >= .78*rows && bowl >= .10*h;
+    }
+
+    function verifyDay(value, lines) {
+      if (!/^[A-Z]{2}[0-9][1-9XYZ][0-2]5$/.test(value)) return value;
+      const votes = new Set(lines.filter(hasDayThree).map(line => line.threshold));
+      return votes.size >= 2 ? value.slice(0,5) + "3" : value;
     }
 
     // Detect a Z by its two long bars and a diagonal crossing the middle.
@@ -2071,6 +2105,7 @@
 
     async function recognizeNarrowLot(worker, lines, prior) {
       const tailVotes = new Map();
+      const dayVotes = new Map();
       for (const line of lines) {
         const votes = new Map();
         const qTail = hasPrintedQTail(line, 1);
@@ -2088,6 +2123,12 @@
             const count = (tailVotes.get(value) || 0) + 1;
             tailVotes.set(value, count);
             if (corroborated || count >= 2) return value;
+          }
+          // Require identical six-character reads from two thresholds with the same diagonal.
+          if (/^[A-Z]{2}[0-9][1-9XYZ][0-2]5$/.test(value) && hasDayThree(line)) {
+            if (!dayVotes.has(value)) dayVotes.set(value, new Set());
+            dayVotes.get(value).add(line.threshold);
+            if (dayVotes.get(value).size >= 2) return value.slice(0,5) + "3";
           }
           // QRの期待値・文字置換を使わず、異なる高さで同じ6文字が2回読めた場合のみ採用。
           if (!/^[A-Z]{2}[0-9][1-9XYZ][0-9]{2}$/.test(value)) continue;
