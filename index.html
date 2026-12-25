@@ -385,7 +385,7 @@
     </section>
 
     <button id="btn-reset" class="secondary" type="button" hidden>別の写真を選択</button>
-    <p class="note" style="text-align:center">更新版：2026-12-23 r23</p>
+    <p class="note" style="text-align:center">更新版：2026-12-25 r24</p>
   </main>
 
   <script>
@@ -468,13 +468,13 @@
         if (!enabled) return null;
         try {
           const event = { id: crypto.randomUUID(), startedAt: new Date().toISOString(),
-            revision: 0, outcome: "STARTED", lot: "", appVersion: "2026-12-23 r23" };
+            revision: 0, outcome: "STARTED", lot: "", appVersion: "2026-12-25 r24" };
           put(event); void flush(); return event;
         } catch { return null; }
       }
-      function finish(event, lot, outcome) {
+      function finish(event, lot, outcome, qrItfMs, ocrMs) {
         if (!event) return;
-        try { put({ ...event, revision: 1, lot: String(lot || ""), outcome }); void flush(); } catch {}
+        try { put({ ...event, revision: 1, lot: String(lot || ""), outcome, qrItfMs, ocrMs }); void flush(); } catch {}
       }
       if (enabled) {
         setInterval(() => { void flush(); }, 15000);
@@ -774,7 +774,7 @@
           (Number(c) ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> Number(c) / 4).toString(16));
       const report = {
         schemaVersion: 1, id: uuid, capturedAt: new Date().toISOString(), outcome: "NG",
-        appVersion: "2026-12-23 r23", reasons, expected, actual,
+        appVersion: "2026-12-25 r24", reasons, expected, actual,
         qrText: qrData?.text || "", itfText: barcodeData?.text || "",
         message: document.getElementById("status").textContent,
         originalFile: { name: file.name, type: file.type, size: file.size, lastModified: file.lastModified },
@@ -839,6 +839,7 @@
       clearResults();
       sourceCanvas = null;
       let failureReason = "";
+      let codesStart = null, qrItfMs = null, ocrMs = null;
       try {
         if (!window.ZXingWASM || !window.ZXingWASM.readBarcodes) {
           failureReason = "analysis_library_unavailable";
@@ -856,6 +857,7 @@
         previewWrap.style.display = "block";
 
         setBusy("写真全体からQRコードとITFを解析しています…");
+        codesStart = performance.now();
         const wholeImage = canvasImageData(sourceCanvas);
         stageStartedAt = performance.now();
         const wholeResults = await scanImage(wholeImage, ["QRCode", "ITF"], "全体画像・標準解析");
@@ -892,11 +894,16 @@
           profileRecord("ITF領域の追加解析", stageStartedAt);
         }
 
+        qrItfMs = Math.round(performance.now() - codesStart);
         if (qrData) {
           try {
             setBusy("OCRで品番・製造ロット・ナンバリングを確認しています…");
             stageStartedAt = performance.now();
-            ocrData = await readOcrValues(sourceCanvas, qrData);
+            try {
+              ocrData = await readOcrValues(sourceCanvas, qrData);
+            } finally {
+              ocrMs = Math.round(performance.now() - stageStartedAt);
+            }
             profileRecord("OCR処理全体", stageStartedAt);
           } catch (error) {
             console.warn("OCRを実行できませんでした。", error);
@@ -912,8 +919,9 @@
         setStatus("画像を解析できませんでした。別の写真で試してください。", "ng");
       } finally {
         try {
+          if (codesStart !== null && qrItfMs === null) qrItfMs = Math.round(performance.now() - codesStart);
           UsageStats.finish(usageEvent, qrData ? parseQRCode(qrData.text).mfgLot : "",
-            failureReason ? "ERROR" : document.getElementById("status").dataset.type === "ok" ? "OK" : "NG");
+            failureReason ? "ERROR" : document.getElementById("status").dataset.type === "ok" ? "OK" : "NG", qrItfMs, ocrMs);
         } catch {}
         try { collectNgImage(file, failureReason); }
         catch {
